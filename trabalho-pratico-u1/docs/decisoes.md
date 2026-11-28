@@ -109,3 +109,19 @@ Depois do commit `48c27a0`: `git clone` do GitHub numa pasta temporária, seguin
 cerca de 25 s; `GET http://localhost` 200; jogo criado e acertado (`Correct`); 6 requisições
 alternando entre as 3 réplicas; `kill -INT 1` do README derrubou e o Docker religou a réplica. Todos os
 arquivos pedidos pelo enunciado estão no clone (o `.gitignore` original não os exclui).
+
+### T10b: clone limpo, só `docker compose up`
+
+Depois do commit `8b05fa9` (variáveis com valor padrão, NGINX na 8080), simulando a correção feita
+"do jeito mais simples": clone novo, **sem `.env`**, imagens do projeto apagadas antes, e só
+`docker compose up` (sem `-d`, sem `--build`). O compose construiu as duas imagens e os 5
+contêineres ficaram `healthy` em cerca de 32 s; `GET http://localhost:8080` 200; jogo criado,
+chute errado e certo (`Correct`); 6 requisições alternando entre as 3 réplicas; nenhum erro de
+corrida no log.
+
+Por que os padrões: o enunciado pede a URL "após o docker-compose up". Com a senha obrigatória no
+`.env`, quem pulasse o `cp .env.example .env` veria o compose parar. A senha padrão só vale na rede
+interna `back` (o banco não tem porta publicada) e é trocada no `.env` em uso real.
+
+Por que a 8080: a 80 pode estar ocupada por outro servidor web, e o Docker sem root não publica
+portas abaixo de 1024.
