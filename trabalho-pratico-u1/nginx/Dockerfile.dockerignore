@@ -1,0 +1,9 @@
+# Ignore específico de nginx/Dockerfile (BuildKit): substitui o .dockerignore da raiz,
+# que é o do backend. Lista de permissão: tudo fora, exceto o que o build do frontend usa.
+*
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/tsconfig.json
+!frontend/public
+!frontend/src
+!nginx/default.conf

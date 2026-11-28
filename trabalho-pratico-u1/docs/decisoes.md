@@ -132,3 +132,105 @@ O arquivo `trabalho-pratico-u1/.dockerignore` deixa de fora:
 
 Conferência: `docker run --rm guess-backend:1.0 ls /app` passou a listar só `guess`,
 `repository`, `requirements.txt` e `run.py`.
+
+## Camada 2: imagem do frontend (React + NGINX)
+
+Arquivos novos, todos em `nginx/`; nada dentro de `frontend/` foi alterado (inclusive o
+`frontend/default.conf` original, que continua lá e não é usado).
+
+| Arquivo | Papel |
+|---|---|
+| `nginx/Dockerfile` | Build em dois estágios: Node compila o React, NGINX serve o resultado. |
+| `nginx/Dockerfile.dockerignore` | O que entra no contexto deste build (só o fonte do frontend e a configuração do NGINX). |
+| `nginx/default.conf` | Serve o React e faz proxy reverso de `/api/` para as réplicas do backend. |
+
+```bash
+docker build -f nginx/Dockerfile -t guess-frontend:1.0 .
+```
+
+### Como o React encontra o backend
+
+`Maker.tsx` e `Breaker.tsx` chamam `fetch(\`${process.env.REACT_APP_BACKEND_URL}/create\`)` e
+`.../guess/<id>`. O projeto é Create React App (`react-scripts`): variáveis `REACT_APP_*` são lidas
+**no `npm run build`** e gravadas como texto no JavaScript gerado. Depois do build não há como mudá-las
+com `-e` no container. Por isso ela é um `ARG` do Dockerfile, e não um `ENV` de execução.
+
+**Valor escolhido: `/api`.** O navegador chama `/api/create` na mesma origem que serviu a página (o
+NGINX), e o NGINX repassa ao backend. Alternativa descartada: `http://localhost:5000`, que faria o
+navegador falar direto com uma instância do backend. Não haveria balanceamento nem proxy reverso, que
+são requisitos, e seria preciso publicar a porta do backend.
+
+### Decisões do Dockerfile
+
+- **Dois estágios (`AS build` + `nginx`).** Node, `node_modules` e o fonte ficam só no primeiro
+  estágio; a imagem final leva apenas a pasta `build/` (HTML, JS e CSS estáticos). Resultado:
+  `guess-frontend:1.0` com 93,8 MB.
+- **`node:18.17.0-alpine`**: a versão que o README original pede (`nvm install 18.17.0`).
+- **Versões em `ARG` (`NODE_VERSION`, `NGINX_VERSION`)**: trocar a versão de um componente é mudar um
+  argumento, sem editar o Dockerfile. O compose vai passar esses valores.
+- **`COPY package*.json` antes do resto + `npm ci`**: mesma lógica de cache do backend. `npm ci`
+  instala exatamente o `package-lock.json`, que existe no projeto.
+- **`CYPRESS_INSTALL_BINARY=0`**: o Cypress é devDependency (testes de navegador) e, sem isso, o
+  `npm ci` baixa um binário de centenas de MB que o build não usa. As outras devDependencies ficam,
+  porque o build precisa delas (o TypeScript, por exemplo).
+
+### Por que contexto na raiz e um `.dockerignore` por Dockerfile
+
+O NGINX precisa de dois lugares: `frontend/` (o fonte) e `nginx/default.conf` (a configuração). O
+contexto do build é a pasta que contém os dois, a raiz de `trabalho-pratico-u1/`. Mas o
+`.dockerignore` da raiz é o do backend e exclui `frontend`.
+
+O BuildKit resolve isso: um arquivo `<caminho do Dockerfile>.dockerignore` (aqui,
+`nginx/Dockerfile.dockerignore`) vale só para aquele Dockerfile e substitui o da raiz. Ele é uma lista
+de permissão: `*` exclui tudo, e as linhas com `!` trazem de volta só `package.json`,
+`package-lock.json`, `tsconfig.json`, `public/` e `src/`. Ficam de fora `node_modules`, `cypress/`,
+testes e o backend inteiro.
+
+A alternativa de pôr o Dockerfile dentro de `frontend/` foi descartada para que o diff contra o
+original continue mostrando `frontend/` intocado.
+
+### `nginx/default.conf`
+
+- `location /` é igual ao original: serve `/usr/share/nginx/html`, e o `try_files ... /index.html`
+  faz rotas do React Router (`/maker`, `/breaker`) devolverem a página em vez de 404.
+- `upstream guess_backend { server backend:5000; }`: `backend` é o nome do serviço no compose. Com
+  réplicas, o DNS interno do Docker devolve um IP por réplica, e o NGINX distribui as requisições
+  entre eles em round-robin (o padrão).
+- `location /api/` + `proxy_pass http://guess_backend/;`: a barra final no `proxy_pass` troca o prefixo
+  `/api/` por `/`. O backend recebe `/create` e `/guess/<id>`, as rotas que ele tem.
+- `add_header X-Upstream $upstream_addr always;`: toda resposta da API diz qual instância atendeu. É a
+  evidência do balanceamento na Camada 3.
+
+**Limitação conhecida:** o NGINX resolve `backend` uma vez, ao iniciar. Daí decorrem dois pontos para
+a Camada 3:
+
+1. O frontend não sobe sem um host `backend` resolvível (`host not found in upstream`): ele precisa
+   subir depois do backend (`depends_on`).
+2. Se uma réplica for recriada com IP novo, o NGINX não fica sabendo até reiniciar. Verificar no
+   teste de resiliência.
+
+### Como foi testado
+
+Sem compose ainda: uma rede temporária, o backend com SQLite e o nome `backend` (o mesmo que o
+`upstream` procura), e o frontend na mesma rede, publicado na 8080.
+
+```bash
+docker network create guess-teste
+docker run -d --rm --name backend --network guess-teste \
+  -e FLASK_DB_TYPE=sqlite -e FLASK_DB_PATH=/tmp/game.sqlite guess-backend:1.0
+docker run -d --rm --name frontend --network guess-teste -p 8080:80 guess-frontend:1.0
+```
+
+Resultado observado (28/11):
+
+| Requisição | Resposta |
+|---|---|
+| `GET /` | `200 text/html` (página do React) |
+| `GET /breaker` | `200 text/html` (o `try_files` devolve o `index.html`) |
+| `GET /api/health` | `200 {"status":"ok"}`, `X-Upstream: 172.18.0.2:5000` |
+| `POST /api/create` `{"password":"segredo"}` | `{"game_id":"xJjhXkje"}` |
+| `POST /api/guess/xJjhXkje` `{"guess":"segxxxx"}` | `Incorrect, but you gessed 3 letters in correct positions...` |
+| `POST /api/guess/xJjhXkje` `{"guess":"segredo"}` | `{"result":"Correct"}` |
+
+No JavaScript gerado aparece `const t="/api"` antes de `fetch(... "/create")`, o que confirma que o
+`ARG` chegou ao build. Limpeza: `docker stop frontend backend && docker network rm guess-teste`.
