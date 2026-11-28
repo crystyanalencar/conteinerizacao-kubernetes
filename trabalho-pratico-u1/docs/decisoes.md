@@ -102,4 +102,8 @@ um dos 5 IPs. `StartedAt` do frontend inalterado. De volta a 3: só os 3 IPs res
 
 ### T10: clone limpo
 
-Ver a seção ao final, preenchida depois do commit.
+Depois do commit `48c27a0`: `git clone` do GitHub numa pasta temporária, seguindo só o README
+(`cp .env.example .env`, troca da senha, `docker compose up -d --build`). Os 5 contêineres `healthy` em
+cerca de 25 s; `GET http://localhost` 200; jogo criado e acertado (`Correct`); 6 requisições
+alternando entre as 3 réplicas; `kill -INT 1` do README derrubou e o Docker religou a réplica. Todos os
+arquivos pedidos pelo enunciado estão no clone (o `.gitignore` original não os exclui).
