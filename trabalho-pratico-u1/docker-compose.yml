@@ -1,0 +1,81 @@
+# guess_game: backend Flask (N réplicas) + Postgres (volume) + NGINX (frontend e proxy reverso).
+# Uso: cp .env.example .env && docker compose up -d --build   ->   http://localhost
+name: guess-game
+
+services:
+  db:
+    image: postgres:${POSTGRES_TAG:-17-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-guess}
+      POSTGRES_USER: ${POSTGRES_USER:-guess}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env (cp .env.example .env)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Cria a tabela antes dos backends subirem (evita corrida entre réplicas no 1º start).
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    networks:
+      - back
+    # Sem "ports": o banco só é alcançado pelo backend, na rede interna.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build: .
+    image: guess-backend:${BACKEND_TAG:-1.0}
+    restart: unless-stopped
+    deploy:
+      replicas: ${BACKEND_REPLICAS:-3}
+    environment:
+      FLASK_DB_TYPE: postgres
+      FLASK_DB_HOST: db
+      FLASK_DB_NAME: ${POSTGRES_DB:-guess}
+      FLASK_DB_USER: ${POSTGRES_USER:-guess}
+      FLASK_DB_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env (cp .env.example .env)}
+    depends_on:
+      db:
+        condition: service_healthy
+        # Reinicia o backend quando o db for reiniciado pelo compose: o backend mantém uma
+        # conexão única com o banco e não reconecta sozinho.
+        restart: true
+    networks:
+      - front
+      - back
+    # Sem "ports" nem "container_name": ambos impediriam réplicas. O acesso é só pelo NGINX.
+    healthcheck:
+      # A imagem slim não tem curl; o Python já está lá.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    image: guess-frontend:${FRONTEND_TAG:-1.0}
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - front
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  pgdata:
+
+networks:
+  front:
+  back:

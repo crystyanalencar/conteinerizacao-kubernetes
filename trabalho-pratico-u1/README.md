@@ -1,3 +1,208 @@
+# guess_game com Docker Compose
+
+Trabalho prático da Unidade 1 (Docker) da disciplina Conteinerização e Orquestração com Kubernetes.
+O jogo é o [fams/guess_game](https://github.com/fams/guess_game), usado **sem nenhuma alteração no
+código-fonte**. Tudo o que está aqui é infraestrutura: imagens, compose e configuração do NGINX.
+
+## URL de acesso
+
+Depois do `docker compose up`: **http://localhost**
+
+(Se a porta 80 estiver ocupada, defina `FRONTEND_PORT` no `.env`, por exemplo `8080`, e acesse
+`http://localhost:8080`.)
+
+## Estrutura do repositório
+
+| Arquivo | O que é |
+|---|---|
+| `docker-compose.yml` | Define e orquestra os três serviços: `db`, `backend` e `frontend`. |
+| `Dockerfile` | Dockerfile do **backend** Python (Flask). |
+| `nginx/Dockerfile` | Dockerfile do **frontend** React: compila o React e o serve pelo NGINX. Fica em `nginx/` porque a imagem final é o NGINX, e para não mexer em `frontend/` (código original). |
+| `nginx/default.conf` | Configuração do NGINX: serve o React e faz **proxy reverso com balanceamento de carga** entre as réplicas do backend. |
+| `nginx/Dockerfile.dockerignore` | O que entra no build do frontend. |
+| `.dockerignore` | O que entra no build do backend. |
+| `postgres/01-schema.sql` | Cria a tabela do jogo na primeira subida do banco (ver Decisões). |
+| `.env.example` | Variáveis: versões das imagens, réplicas, porta e credenciais do banco. |
+| `docs/decisoes.md` | Registro das decisões e evidências dos testes. |
+
+## Arquitetura
+
+```
+ navegador ── http://localhost ──▶ frontend (NGINX)
+                                    │  /        → arquivos do React
+                                    │  /api/... → balanceamento round-robin
+                    ┌───────────────┼───────────────┐
+                    ▼               ▼               ▼
+                backend #1      backend #2      backend #3     (Flask, porta 5000 interna)
+                    └───────────────┼───────────────┘
+                                    ▼
+                                db (Postgres 17) ── volume pgdata
+```
+
+Redes: `front` (frontend ↔ backend) e `back` (backend ↔ db). Só a porta do NGINX é publicada no host.
+
+## Como instalar e rodar
+
+Pré-requisitos: Docker Engine e Docker Compose v2 (`docker compose version`).
+
+```bash
+git clone https://github.com/crystyanalencar/conteinerizacao-kubernetes.git
+cd conteinerizacao-kubernetes/trabalho-pratico-u1
+cp .env.example .env          # troque POSTGRES_PASSWORD no .env
+docker compose up -d --build
+docker compose ps             # aguarde todos ficarem "healthy" (cerca de 30 s)
+```
+
+Acesse **http://localhost**.
+
+Parar: `docker compose down` (os dados ficam no volume). Apagar também os dados: `docker compose down -v`.
+
+## Como jogar
+
+1. Em http://localhost, clique em **Maker**, digite uma senha e envie. Guarde o **Game ID**.
+2. Em **Breaker**, informe o Game ID e tente adivinhar. A cada erro, o jogo diz quantas letras estão na
+   posição certa.
+
+## Decisões de design
+
+**Serviços.** Três serviços, um por papel, como pede o enunciado. O `backend` roda em várias réplicas
+(`deploy.replicas`, padrão 3) e por isso não tem `container_name` nem `ports`: os dois exigiriam valores
+únicos e impediriam as réplicas. O único ponto de entrada é o NGINX.
+
+**Frontend em dois estágios.** O primeiro estágio (`node:18.17.0-alpine`, a versão do projeto) roda
+`npm ci` e `npm run build`. O segundo (`nginx:1.28-alpine`) recebe só a pasta `build/`. A imagem final
+não leva Node nem `node_modules` (cerca de 94 MB). O React lê `REACT_APP_BACKEND_URL` **durante o
+build**, e o valor é gravado no JavaScript, então ele entra como argumento de build (`/api`), não como
+variável de execução.
+
+**Proxy reverso e balanceamento.** O React chama `/api/create` e `/api/guess/<id>` na mesma origem da
+página. O NGINX repassa `/api/` para o `upstream` `backend:5000`, tirando o prefixo `/api`. O nome
+`backend` resolve, pelo DNS interno do Docker, para um IP por réplica, e o NGINX distribui as
+requisições em **round-robin**. Com `resolver 127.0.0.11 valid=10s` e `server backend:5000 resolve`,
+o NGINX reconsulta o DNS a cada 10 s: réplicas novas (`--scale`) ou recriadas (IP novo) entram no
+rodízio **sem reiniciar o NGINX**. Se uma réplica cai, o NGINX a tira do rodízio e repete em outra a
+requisição que falhou (GET). Toda resposta da API traz o cabeçalho `X-Upstream`, com a réplica que
+atendeu.
+
+**Volume.** O Postgres grava em `pgdata`, um **volume nomeado** e separado do contêiner. Ele sobrevive a
+`docker compose down` e à troca da imagem do banco, e não depende de pastas ou permissões do host. Só
+`down -v` apaga.
+
+**Redes.** `front` liga o NGINX aos backends; `back` liga os backends ao banco. O NGINX não alcança o
+Postgres, e o banco não tem porta publicada no host. Cada serviço só enxerga o que precisa.
+
+**Reinício automático.** Todos os serviços têm `restart: unless-stopped`: se o processo morre, o Docker
+religa o contêiner, e o mesmo vale quando o Docker ou a máquina reiniciam. Um `docker compose stop` (ou
+`docker stop`/`docker kill`) é parada manual e é respeitado.
+
+**Healthchecks e ordem de subida.** O backend conecta no banco ao iniciar e encerra se não conseguir,
+então ele só sobe com o `db` *healthy* (`pg_isready`). O NGINX só sobe com o backend *healthy* (rota
+`/health`, testada com o Python da própria imagem, que não tem `curl`).
+
+**Tabela criada pelo banco.** O backend cria a tabela `game` ao iniciar (`CREATE TABLE IF NOT EXISTS`).
+Com 3 réplicas subindo ao mesmo tempo num banco vazio, esse comando concorrente falha numa delas
+(`duplicate key value violates unique constraint "pg_type_typname_nsp_index"`). Para evitar isso, o
+`postgres/01-schema.sql` cria a mesma tabela na primeira inicialização do banco, antes de os backends
+subirem. O código do jogo continua igual.
+
+**Conexão do backend com o banco.** O backend abre **uma conexão** com o Postgres ao iniciar e não a
+refaz. Com `depends_on: db: restart: true`, todo `docker compose restart db` ou atualização do banco
+reinicia os backends, que reconectam. Ver Limitações para o caso de o banco cair sozinho.
+
+**Segredos.** A senha fica no `.env`, que não vai para o git (`.gitignore` da raiz). Sem ela, o compose
+para com uma mensagem clara em vez de subir um banco sem senha.
+
+## Variáveis (`.env`)
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `BACKEND_TAG` | `1.0` | Versão da imagem `guess-backend`. |
+| `FRONTEND_TAG` | `1.0` | Versão da imagem `guess-frontend`. |
+| `POSTGRES_TAG` | `17-alpine` | Versão da imagem oficial `postgres`. |
+| `BACKEND_REPLICAS` | `3` | Número de réplicas do backend. |
+| `FRONTEND_PORT` | `80` | Porta do host para o NGINX. |
+| `POSTGRES_DB` / `POSTGRES_USER` | `guess` | Banco e usuário. |
+| `POSTGRES_PASSWORD` | (obrigatória) | Senha do banco, usada pelo Postgres e pelo backend. |
+
+## Como atualizar cada componente
+
+Cada componente é atualizado trocando **só a versão da imagem** no `.env`. Nenhum arquivo de código
+muda.
+
+**Backend** (ex.: nova versão `1.1`):
+
+```bash
+# no .env: BACKEND_TAG=1.1
+docker compose up -d --build --no-deps backend
+```
+
+O compose gera `guess-backend:1.1` e recria só as réplicas do backend. O `--no-deps` evita recriar o
+NGINX junto, e o NGINX encontra os IPs novos sozinho em até 10 s. Para voltar: `BACKEND_TAG=1.0` e o
+mesmo comando. A imagem anterior continua no disco.
+
+**Frontend** (ex.: `1.1`):
+
+```bash
+# no .env: FRONTEND_TAG=1.1
+docker compose up -d --build --no-deps frontend
+```
+
+A versão do NGINX também é um argumento do build (`NGINX_VERSION` em `nginx/Dockerfile`).
+
+**Banco**:
+
+```bash
+# no .env: POSTGRES_TAG=17.12-alpine (ou outra versão 17.x)
+docker compose up -d
+```
+
+O compose baixa a imagem nova, recria o `db` com o **mesmo volume** e reinicia os backends para
+reconectarem. Os dados permanecem. Aqui não se usa `--no-deps`, justamente para os backends serem
+reiniciados.
+
+> **Versão maior do Postgres (17 → 18):** o formato dos arquivos de dados muda entre versões maiores, e
+> o Postgres novo não abre o volume antigo. Trocar a tag só serve dentro da mesma versão maior. Para
+> mudar de maior: `docker compose exec db pg_dumpall -U guess > backup.sql`, `docker compose down -v`,
+> trocar a tag, `docker compose up -d db`, e restaurar com
+> `docker compose exec -T db psql -U guess -d guess < backup.sql`.
+
+## Como verificar
+
+```bash
+# Balanceamento: cada requisição atendida por uma réplica diferente
+for i in $(seq 6); do curl -s -D - -o /dev/null http://localhost/api/health | grep -i x-upstream; done
+
+# Resiliência: derrubar uma réplica (o processo morre como numa falha real)
+docker compose exec --index 2 backend sh -c 'kill -INT 1'
+docker compose ps backend       # a réplica volta sozinha; o tráfego segue nas outras
+
+# Escala sem reiniciar o NGINX
+docker compose up -d --scale backend=5 --no-recreate
+
+# Persistência: o jogo criado continua depois de derrubar e subir tudo
+docker compose down && docker compose up -d
+```
+
+Observação: `docker kill`/`docker stop` contam como parada **manual**, e o `restart: unless-stopped`
+não religa nesse caso, de propósito. Para simular uma falha, use o `kill -INT 1` acima.
+
+Resultados dos testes em [`docs/decisoes.md`](docs/decisoes.md).
+
+## Limitações conhecidas
+
+- **Banco caindo sozinho:** se o Postgres cair e for religado pelo `restart`, sem passar pelo compose,
+  os backends ficam com a conexão antiga. O `/health` continua 200 (ele não consulta o banco), mas as
+  jogadas retornam 500. Recuperação: `docker compose restart backend`. A correção definitiva
+  (reconectar) é no código do jogo, que está fora do escopo.
+- **Senha no log:** o backend imprime a configuração ao iniciar (`print(app.config)`), senha inclusa.
+  Vem do código original.
+- **Servidor de desenvolvimento:** o backend roda com `flask run`. Em produção, o indicado seria um
+  servidor WSGI (ex.: `gunicorn`), trocando só o `CMD` do Dockerfile.
+
+---
+
+# README original do projeto
+
 # Jogo de Adivinhação com Flask
 
 Este é um simples jogo de adivinhação desenvolvido utilizando o framework Flask. O jogador deve adivinhar uma senha criada aleatoriamente, e o sistema fornecerá feedback sobre o número de letras corretas e suas respectivas posições.
