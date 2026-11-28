@@ -101,3 +101,34 @@ legado (aviso `DEPRECATED`). Resolvido instalando o pacote `docker-buildx`. As v
 docker run --rm -p 5000:5000 -e FLASK_DB_TYPE=sqlite -e FLASK_DB_PATH=/tmp/game.sqlite guess-backend:1.0
 curl -i http://localhost:5000/health
 ```
+
+Resultado observado (28/11, com `-d --name teste-backend` para liberar o terminal):
+
+- `docker logs`: a configuração impressa traz `'DB_TYPE': 'sqlite'` e `'DB_PATH': '/tmp/game.sqlite'`
+  (o Flask lê as variáveis `FLASK_*` e tira o prefixo) e `Running on all addresses (0.0.0.0)`,
+  que é o que permite o `-p 5000:5000` alcançar o servidor de fora do container.
+- `curl -i localhost:5000/health`: `HTTP/1.1 200 OK`, `Content-Type: application/json`,
+  corpo `{"status":"ok"}`. Também veio `Access-Control-Allow-Origin: *` (CORS aberto no backend),
+  o que importa se o frontend chamar a API em outra origem.
+- O aviso `This is a development server` é esperado: o `CMD` usa `flask run`. Fica como limitação
+  conhecida; não impede o trabalho.
+
+### `.dockerignore` do backend
+
+O `COPY . .` copia o contexto inteiro do build, e o Docker não lê o `.gitignore`. Sem
+`.dockerignore`, entravam na imagem o frontend, os testes, a pasta `.idea`, o `.git` e o
+`start-backend.sh`, que traz uma senha fixa (`FLASK_DB_PASSWORD="secretpass"`).
+
+O arquivo `trabalho-pratico-u1/.dockerignore` deixa de fora:
+
+| Item | Por quê |
+|---|---|
+| `frontend`, `docs`, `README.md` | Não são o backend; o frontend ganha imagem própria. |
+| `.git`, `.gitignore`, `.gitattributes`, `.idea` | Controle de versão e configuração do editor. |
+| `tests`, `requirements-dev.txt` | Testes e dependências de desenvolvimento não vão para a imagem que roda. |
+| `Dockerfile`, `.dockerignore` | Instruções do build, não arquivos da aplicação. |
+| `requirements-freeze.txt` | Vazio; o build usa o `requirements.txt`. |
+| `start-backend.sh` | Script local do autor, não usado pelo `CMD`, e com senha fixa. |
+
+Conferência: `docker run --rm guess-backend:1.0 ls /app` passou a listar só `guess`,
+`repository`, `requirements.txt` e `run.py`.
