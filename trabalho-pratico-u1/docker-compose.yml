@@ -18,7 +18,9 @@ services:
       - back
     # Sem "ports": o banco só é alcançado pelo backend, na rede interna.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # -h 127.0.0.1: testa por TCP, como o backend conecta. Sem -h o teste usa o socket local, e
+      # na 1ª subida o servidor temporário (que roda o 01-schema.sql) só escuta no socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 10

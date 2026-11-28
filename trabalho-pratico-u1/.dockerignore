@@ -20,3 +20,10 @@ Dockerfile
 # não usados pela imagem (o start-backend.sh tem senha fixa)
 requirements-freeze.txt
 start-backend.sh
+
+# infra do compose e segredos: não são do backend (o .env tem a senha do banco)
+.env
+.env.*
+docker-compose.yml
+nginx
+postgres

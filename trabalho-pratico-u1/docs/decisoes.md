@@ -40,6 +40,7 @@ git diff --stat 83decb6 -- trabalho-pratico-u1/guess trabalho-pratico-u1/fronten
 | Healthcheck do backend que consulta o banco | A única rota que lê o banco devolve 500 tanto para jogo inexistente quanto para conexão morta; `POST /create` gravaria lixo. |
 | Contêiner "autoheal" | Dependeria do healthcheck acima, que não existe sem mudar o código. |
 | `restart: always` | Religaria até o que foi parado de propósito quando o daemon reinicia. |
+| `proxy_next_upstream ... non_idempotent` (repetir POST já enviado) | Um `/create` repetido criaria dois jogos; aceito o 502 raro de uma requisição em andamento no instante da queda. |
 | Bind mount `./db` para o Postgres | Depende de permissão do host; `db/*` é ignorado pelo `.gitignore` original. Volume nomeado. |
 | Publicar a 5432 | Só o backend precisa do banco. |
 
@@ -75,6 +76,7 @@ mesmo `game_id` → `Correct`.
 | `kill -9` no PID do backend pelo host (falha real) | Religado sozinho (`RestartCount` 1, `healthy`). 6 de 6 requisições 200 durante a queda; numa delas o NGINX repetiu na réplica seguinte (`X-Upstream: 172.19.0.3:5000, 172.19.0.2:5000`). |
 | `docker compose exec --index 2 backend sh -c 'kill -INT 1'` (sem sudo) | Mesmo resultado: 6 de 6 requisições 200, réplica de volta em ~15 s. É o método indicado no README. |
 | `docker kill` | **Não religado** (`exited`, `RestartCount` 0): o Docker trata como parada manual e o `unless-stopped` respeita. Uma requisição em 6 deu 502 no instante da queda. Religado com `docker compose up -d`. |
+| 12× `POST /api/guess` logo após `kill -INT 1` numa réplica (depois do code review) | 12 de 12 com 200: conexão recusada é repetida em outra réplica mesmo sendo POST, porque nada foi enviado. Só uma requisição já em processamento na réplica que morre receberia 502. |
 
 ### T6: escala sem reiniciar o NGINX
 
@@ -93,7 +95,7 @@ um dos 5 IPs. `StartedAt` do frontend inalterado. De volta a 3: só os 3 IPs res
 | Troca | Comando | Resultado |
 |---|---|---|
 | `BACKEND_TAG` 1.0 → 1.1 | `up -d --build` | Backends com `guess-backend:1.1`, db intacto, mas o **frontend também foi recriado** (dependência). |
-| `BACKEND_TAG` 1.1 → 1.0 | `up -d --build --no-deps backend` | Só os backends recriados; frontend intacto. **Comando adotado no README.** |
+| `BACKEND_TAG` 1.1 → 1.0 | `up -d --build --no-deps backend` | Só os backends recriados; frontend intacto. Mas o `--build` reconstruiu o código atual com o nome `1.0` (code review): no rollback, o README manda **não** usar `--build`. |
 | `POSTGRES_TAG` `17-alpine` → `17.12-alpine` (e volta) | `up -d` | `db` recriado com a tag nova e o mesmo volume; backends reiniciados; jogo antigo 200. |
 
 ### T9: código intacto

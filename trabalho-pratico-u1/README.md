@@ -80,9 +80,12 @@ página. O NGINX repassa `/api/` para o `upstream` `backend:5000`, tirando o pre
 `backend` resolve, pelo DNS interno do Docker, para um IP por réplica, e o NGINX distribui as
 requisições em **round-robin**. Com `resolver 127.0.0.11 valid=10s` e `server backend:5000 resolve`,
 o NGINX reconsulta o DNS a cada 10 s: réplicas novas (`--scale`) ou recriadas (IP novo) entram no
-rodízio **sem reiniciar o NGINX**. Se uma réplica cai, o NGINX a tira do rodízio e repete em outra a
-requisição que falhou (GET). Toda resposta da API traz o cabeçalho `X-Upstream`, com a réplica que
-atendeu.
+rodízio **sem reiniciar o NGINX**. Se uma réplica cai, o NGINX a tira do rodízio e repete em outra
+a requisição cuja conexão foi recusada, inclusive POST, porque nada chegou a ser enviado. A exceção
+é uma jogada (POST) que já estava sendo processada pela réplica no instante exato da queda: essa
+recebe 502, e o NGINX não a repete de propósito, para não executar duas vezes algo que grava (um
+`/create` repetido criaria dois jogos). Toda resposta da API traz o cabeçalho `X-Upstream`, com a
+réplica que atendeu.
 
 **Volume.** O Postgres grava em `pgdata`, um **volume nomeado** e separado do contêiner. Ele sobrevive a
 `docker compose down` e à troca da imagem do banco, e não depende de pastas ou permissões do host. Só
@@ -137,8 +140,18 @@ docker compose up -d --build --no-deps backend
 ```
 
 O compose gera `guess-backend:1.1` e recria só as réplicas do backend. O `--no-deps` evita recriar o
-NGINX junto, e o NGINX encontra os IPs novos sozinho em até 10 s. Para voltar: `BACKEND_TAG=1.0` e o
-mesmo comando. A imagem anterior continua no disco.
+NGINX junto, e o NGINX encontra os IPs novos sozinho em até 10 s.
+
+**Voltar para a versão anterior (rollback):** `BACKEND_TAG=1.0` no `.env` e o comando **sem**
+`--build`:
+
+```bash
+docker compose up -d --no-deps backend
+```
+
+A imagem `guess-backend:1.0` continua no disco e é reaproveitada. Com `--build`, o compose
+reconstruiria o código atual com o nome `1.0`, sobrescrevendo a versão antiga. Regra: `--build` só
+para criar uma tag nova, nunca para voltar a uma que já existe.
 
 **Frontend** (ex.: `1.1`):
 
@@ -147,7 +160,9 @@ mesmo comando. A imagem anterior continua no disco.
 docker compose up -d --build --no-deps frontend
 ```
 
-A versão do NGINX também é um argumento do build (`NGINX_VERSION` em `nginx/Dockerfile`).
+Rollback igual ao do backend: tag anterior no `.env` e `docker compose up -d --no-deps frontend`,
+sem `--build`. A versão do NGINX também é um argumento do build (`NGINX_VERSION` em
+`nginx/Dockerfile`).
 
 **Banco**:
 
@@ -162,9 +177,19 @@ reiniciados.
 
 > **Versão maior do Postgres (17 → 18):** o formato dos arquivos de dados muda entre versões maiores, e
 > o Postgres novo não abre o volume antigo. Trocar a tag só serve dentro da mesma versão maior. Para
-> mudar de maior: `docker compose exec db pg_dumpall -U guess > backup.sql`, `docker compose down -v`,
-> trocar a tag, `docker compose up -d db`, e restaurar com
-> `docker compose exec -T db psql -U guess -d guess < backup.sql`.
+> mudar de maior:
+>
+> 1. Backup: `docker compose exec -T db pg_dumpall -U guess > backup.sql` (o `-T` evita que o
+>    terminal misture quebras de linha CRLF no arquivo).
+> 2. `docker compose down -v` (apaga o volume antigo).
+> 3. Trocar `POSTGRES_TAG` (ex.: `18-alpine`). **A partir do 18**, a imagem oficial guarda os dados em
+>    `/var/lib/postgresql/<versão>/docker` e não sobe com o volume montado em
+>    `/var/lib/postgresql/data`: no `docker-compose.yml`, troque a montagem para
+>    `pgdata:/var/lib/postgresql`.
+> 4. `docker compose up -d db`
+> 5. Restaurar: `docker compose exec -T db psql -U guess -d guess < backup.sql` (avisos de
+>    "already exists" para o usuário e a tabela são esperados: o `01-schema.sql` já os criou).
+> 6. `docker compose up -d`
 
 ## Como verificar
 
