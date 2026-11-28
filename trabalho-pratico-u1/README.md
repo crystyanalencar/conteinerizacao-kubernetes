@@ -6,10 +6,10 @@ código-fonte**. Tudo o que está aqui é infraestrutura: imagens, compose e con
 
 ## URL de acesso
 
-Depois do `docker compose up`: **http://localhost**
+Depois do `docker compose up`: **http://localhost:8080**
 
-(Se a porta 80 estiver ocupada, defina `FRONTEND_PORT` no `.env`, por exemplo `8080`, e acesse
-`http://localhost:8080`.)
+(Se a porta 8080 estiver ocupada, defina outra em `FRONTEND_PORT` no `.env`, por exemplo `8081`, e
+acesse `http://localhost:8081`.)
 
 ## Estrutura do repositório
 
@@ -22,13 +22,13 @@ Depois do `docker compose up`: **http://localhost**
 | `nginx/Dockerfile.dockerignore` | O que entra no build do frontend. |
 | `.dockerignore` | O que entra no build do backend. |
 | `postgres/01-schema.sql` | Cria a tabela do jogo na primeira subida do banco (ver Decisões). |
-| `.env.example` | Variáveis: versões das imagens, réplicas, porta e credenciais do banco. |
+| `.env.example` | Variáveis opcionais: versões das imagens, réplicas, porta e credenciais do banco. |
 | `docs/decisoes.md` | Registro das decisões e evidências dos testes. |
 
 ## Arquitetura
 
 ```
- navegador ── http://localhost ──▶ frontend (NGINX)
+ navegador ── http://localhost:8080 ──▶ frontend (NGINX)
                                     │  /        → arquivos do React
                                     │  /api/... → balanceamento round-robin
                     ┌───────────────┼───────────────┐
@@ -48,18 +48,21 @@ Pré-requisitos: Docker Engine e Docker Compose v2 (`docker compose version`).
 ```bash
 git clone https://github.com/crystyanalencar/conteinerizacao-kubernetes.git
 cd conteinerizacao-kubernetes/trabalho-pratico-u1
-cp .env.example .env          # troque POSTGRES_PASSWORD no .env
 docker compose up -d --build
 docker compose ps             # aguarde todos ficarem "healthy" (cerca de 30 s)
 ```
 
-Acesse **http://localhost**.
+Acesse **http://localhost:8080**.
+
+Não é preciso nenhum preparo: sem `.env`, o compose usa valores padrão (os mesmos do
+`.env.example`). Um `docker compose up` simples também funciona: as imagens são construídas na
+primeira vez. Para trocar a senha, as versões ou a porta: `cp .env.example .env` e edite o `.env`.
 
 Parar: `docker compose down` (os dados ficam no volume). Apagar também os dados: `docker compose down -v`.
 
 ## Como jogar
 
-1. Em http://localhost, clique em **Maker**, digite uma senha e envie. Guarde o **Game ID**.
+1. Em http://localhost:8080, clique em **Maker**, digite uma senha e envie. Guarde o **Game ID**.
 2. Em **Breaker**, informe o Game ID e tente adivinhar. A cada erro, o jogo diz quantas letras estão na
    posição certa.
 
@@ -112,10 +115,15 @@ subirem. O código do jogo continua igual.
 refaz. Com `depends_on: db: restart: true`, todo `docker compose restart db` ou atualização do banco
 reinicia os backends, que reconectam. Ver Limitações para o caso de o banco cair sozinho.
 
-**Segredos.** A senha fica no `.env`, que não vai para o git (`.gitignore` da raiz). Sem ela, o compose
-para com uma mensagem clara em vez de subir um banco sem senha.
+**Configuração e segredos.** Toda variável tem valor padrão no compose, para o projeto subir com um
+comando só, sem preparo. A senha padrão (`guess-dev-senha`) serve para avaliação e desenvolvimento;
+em uso real, ela é trocada no `.env`, que não vai para o git (`.gitignore` da raiz). O banco não tem
+porta publicada, então a senha padrão só vale dentro da rede interna `back`.
 
-## Variáveis (`.env`)
+**Porta 8080.** O NGINX é publicado na 8080 do host, e não na 80, para evitar conflito com outro
+servidor web na máquina e a restrição de portas abaixo de 1024 do Docker sem root.
+
+## Variáveis (`.env`, opcional)
 
 | Variável | Padrão | Uso |
 |---|---|---|
@@ -123,13 +131,14 @@ para com uma mensagem clara em vez de subir um banco sem senha.
 | `FRONTEND_TAG` | `1.0` | Versão da imagem `guess-frontend`. |
 | `POSTGRES_TAG` | `17-alpine` | Versão da imagem oficial `postgres`. |
 | `BACKEND_REPLICAS` | `3` | Número de réplicas do backend. |
-| `FRONTEND_PORT` | `80` | Porta do host para o NGINX. |
+| `FRONTEND_PORT` | `8080` | Porta do host para o NGINX. |
 | `POSTGRES_DB` / `POSTGRES_USER` | `guess` | Banco e usuário. |
-| `POSTGRES_PASSWORD` | (obrigatória) | Senha do banco, usada pelo Postgres e pelo backend. |
+| `POSTGRES_PASSWORD` | `guess-dev-senha` | Senha do banco, usada pelo Postgres e pelo backend. Troque em uso real. |
 
 ## Como atualizar cada componente
 
-Cada componente é atualizado trocando **só a versão da imagem** no `.env`. Nenhum arquivo de código
+Cada componente é atualizado trocando **só a versão da imagem** no `.env` (crie com
+`cp .env.example .env` se ainda não existir). Nenhum arquivo de código
 muda.
 
 **Backend** (ex.: nova versão `1.1`):
@@ -195,7 +204,7 @@ reiniciados.
 
 ```bash
 # Balanceamento: cada requisição atendida por uma réplica diferente
-for i in $(seq 6); do curl -s -D - -o /dev/null http://localhost/api/health | grep -i x-upstream; done
+for i in $(seq 6); do curl -s -D - -o /dev/null http://localhost:8080/api/health | grep -i x-upstream; done
 
 # Resiliência: derrubar uma réplica (o processo morre como numa falha real)
 docker compose exec --index 2 backend sh -c 'kill -INT 1'
