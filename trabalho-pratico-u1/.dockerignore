@@ -1,29 +1,25 @@
-# não é o backend
-frontend
-docs
-README.md
+# Contexto de build compartilhado: o backend (Dockerfile) e o frontend (nginx/Dockerfile) partem
+# desta pasta. O backend copia só o que usa (COPY explícito); o frontend, com BuildKit, ainda usa
+# nginx/Dockerfile.dockerignore. Aqui sai o que é sensível ou pesado, nos dois builders (BuildKit e
+# clássico). Não excluir frontend/ nem nginx/: o build do frontend precisa deles.
 
-# configuração de git e editor
-.git
-.gitignore
-.gitattributes
-.idea
-
-# testes e dependências de desenvolvimento
-tests
-requirements-dev.txt
-
-# arquivos do próprio Docker
-Dockerfile
-.dockerignore
-
-# não usados pela imagem (o start-backend.sh tem senha fixa)
-requirements-freeze.txt
-start-backend.sh
-
-# infra do compose e segredos: não são do backend (o .env tem a senha do banco)
+# segredos (o .env tem a senha do banco)
 .env
 .env.*
-docker-compose.yml
-nginx
-postgres
+
+# git, editor, Python e Node locais
+.git
+.idea
+.vscode
+.venv
+venv
+**/__pycache__
+**/*.py[co]
+**/node_modules
+frontend/build
+
+# dados locais e o que não é de nenhuma imagem
+db
+*.sqlite3
+docs
+tests

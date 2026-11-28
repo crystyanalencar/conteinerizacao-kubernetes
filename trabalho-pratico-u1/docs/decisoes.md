@@ -7,14 +7,16 @@ Compose 2.40.3, WSL Ubuntu).
 ## Linha de base: código original intacto
 
 O primeiro commit do repositório (`83decb6`) é o `fams/guess_game@2c15943` sem alteração, importado
-com `git archive`. Todo commit depois dele só acrescenta infraestrutura. Prova:
+com `git archive`. Todo commit depois dele só acrescenta infraestrutura. Prova: listar todo arquivo do original que foi modificado ou apagado.
 
 ```bash
-git diff --stat 83decb6 -- trabalho-pratico-u1/guess trabalho-pratico-u1/frontend \
-  trabalho-pratico-u1/repository trabalho-pratico-u1/run.py trabalho-pratico-u1/requirements.txt \
-  trabalho-pratico-u1/tests trabalho-pratico-u1/.gitignore
-# (vazio)
+git diff --name-status --diff-filter=MD 83decb6 -- trabalho-pratico-u1
+# M  trabalho-pratico-u1/README.md
 ```
+
+Só o `README.md` muda, de propósito: o enunciado exige a documentação nele. A seção nova fica no
+topo e o texto original segue intacto abaixo de "README original do projeto". Todo o resto do
+diff são arquivos novos (`--diff-filter=A`).
 
 ## O que o código impõe à infraestrutura
 
@@ -125,3 +127,30 @@ interna `back` (o banco não tem porta publicada) e é trocada no `.env` em uso 
 
 Por que a 8080: a 80 pode estar ocupada por outro servidor web, e o Docker sem root não publica
 portas abaixo de 1024.
+
+## Segundo code review (nível high)
+
+| Achado | Correção | Evidência |
+|---|---|---|
+| O build do frontend dependia do BuildKit: o builder clássico ignora `nginx/Dockerfile.dockerignore` e usaria o `.dockerignore` da raiz, que excluía `frontend/` | O backend passou a copiar só o que usa (`COPY run.py`, `guess/`, `repository/`); o `.dockerignore` da raiz só tira segredos e arquivos pesados | Ver "Builders" abaixo |
+| `venv`, `__pycache__` e afins entrariam na imagem do backend | Resolvido pelo `COPY` explícito e pelo `.dockerignore` novo | `ls -a /app` abaixo |
+| Trocar a senha no `.env` com o volume existente quebra a conexão | README: a senha vale só na criação do volume; procedimento com `ALTER USER` | Testado abaixo |
+| Upgrade de versão maior podia apagar o volume com backup vazio | README: usuário configurado e conferência do backup antes do `down -v` | Testado abaixo |
+| Banco com acesso à internet | Rede `back` com `internal: true` | Testado abaixo |
+| Backend como root, stdout com buffer | `USER app`, `PYTHONUNBUFFERED=1` | `id` abaixo |
+| Prova do código intacto não cobria todos os arquivos | `--diff-filter=MD` sobre a pasta inteira | Linha de base, acima |
+
+Testes depois das correções (28/11):
+
+- **Builders:** `DOCKER_BUILDKIT=0 docker build` dos dois Dockerfiles funcionou; `/app` do backend
+  com `guess repository requirements.txt run.py` nos dois builders, e o frontend com o build do React.
+- **Subida do zero:** 5 `healthy`; backend como `uid=10001(app)`; jogo `Correct`; rodízio entre 3
+  réplicas.
+- **Rede interna:** `wget` de dentro do db → `bad address 'example.com'` (sem saída).
+- **Troca de senha** pelo procedimento do README (`ALTER USER` + `.env` + `up -d`): 5 `healthy`, jogo
+  `Correct`. Na volta à senha padrão, os 3 backends foram recriados juntos e, por alguns segundos, o
+  NGINX registrou `backend could not be resolved` e respondeu 502 (`no live upstreams`) até a
+  reconsulta do DNS (`valid=10s`). Depois, 6 de 6 jogos 200. Documentado no README.
+- **Backup do upgrade:** `pg_dumpall -U "$POSTGRES_USER"` com `-T` gerou 196 linhas, 0 com CR, com
+  `COPY public.game`.
+

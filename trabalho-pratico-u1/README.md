@@ -20,7 +20,7 @@ acesse `http://localhost:8081`.)
 | `nginx/Dockerfile` | Dockerfile do **frontend** React: compila o React e o serve pelo NGINX. Fica em `nginx/` porque a imagem final é o NGINX, e para não mexer em `frontend/` (código original). |
 | `nginx/default.conf` | Configuração do NGINX: serve o React e faz **proxy reverso com balanceamento de carga** entre as réplicas do backend. |
 | `nginx/Dockerfile.dockerignore` | O que entra no build do frontend. |
-| `.dockerignore` | O que entra no build do backend. |
+| `.dockerignore` | Exclusões do contexto de build: segredos e arquivos locais pesados. |
 | `postgres/01-schema.sql` | Cria a tabela do jogo na primeira subida do banco (ver Decisões). |
 | `.env.example` | Variáveis opcionais: versões das imagens, réplicas, porta e credenciais do banco. |
 | `docs/decisoes.md` | Registro das decisões e evidências dos testes. |
@@ -95,7 +95,13 @@ réplica que atendeu.
 `down -v` apaga.
 
 **Redes.** `front` liga o NGINX aos backends; `back` liga os backends ao banco. O NGINX não alcança o
-Postgres, e o banco não tem porta publicada no host. Cada serviço só enxerga o que precisa.
+Postgres, e o banco não tem porta publicada no host. A rede `back` é `internal: true`: o banco também
+não tem saída para a internet. Cada serviço só enxerga o que precisa.
+
+**Imagem do backend.** O Dockerfile copia só o que o backend usa (`run.py`, `guess/`,
+`repository/`, `requirements.txt`), em lista explícita, e roda com um usuário sem privilégios
+(`USER app`). Os dois Dockerfiles partem da mesma pasta, e o build funciona tanto com o BuildKit
+(padrão) quanto com o builder clássico.
 
 **Reinício automático.** Todos os serviços têm `restart: unless-stopped`: se o processo morre, o Docker
 religa o contêiner, e o mesmo vale quando o Docker ou a máquina reiniciam. Um `docker compose stop` (ou
@@ -135,6 +141,19 @@ servidor web na máquina e a restrição de portas abaixo de 1024 do Docker sem 
 | `POSTGRES_DB` / `POSTGRES_USER` | `guess` | Banco e usuário. |
 | `POSTGRES_PASSWORD` | `guess-dev-senha` | Senha do banco, usada pelo Postgres e pelo backend. Troque em uso real. |
 
+> **Senha, usuário e nome do banco valem só na criação do volume.** O Postgres lê `POSTGRES_*` apenas
+> na primeira subida, com o volume `pgdata` vazio. Trocar a senha no `.env` depois disso faz os
+> backends usarem a senha nova num banco que ainda tem a antiga, e eles não conseguem conectar. Para
+> trocar a senha com o volume existente:
+>
+> 1. `docker compose exec db psql -U guess -d guess -c "ALTER USER guess PASSWORD 'nova-senha'"`
+>    (com outro `POSTGRES_USER`/`POSTGRES_DB`, troque os dois `guess` e o `-d`)
+> 2. No `.env`: `POSTGRES_PASSWORD=nova-senha`
+> 3. `docker compose up -d` (recria os backends com a senha nova)
+>
+> Se os dados podem ser descartados, `docker compose down -v` e `up -d` recriam o banco já com a
+> senha nova.
+
 ## Como atualizar cada componente
 
 Cada componente é atualizado trocando **só a versão da imagem** no `.env` (crie com
@@ -149,7 +168,8 @@ docker compose up -d --build --no-deps backend
 ```
 
 O compose gera `guess-backend:1.1` e recria só as réplicas do backend. O `--no-deps` evita recriar o
-NGINX junto, e o NGINX encontra os IPs novos sozinho em até 10 s.
+NGINX junto, e o NGINX encontra os IPs novos sozinho em até 10 s. Como todas as réplicas são
+recriadas juntas, nesse intervalo a API pode responder 502 (a página continua no ar).
 
 **Voltar para a versão anterior (rollback):** `BACKEND_TAG=1.0` no `.env` e o comando **sem**
 `--build`:
@@ -188,17 +208,20 @@ reiniciados.
 > o Postgres novo não abre o volume antigo. Trocar a tag só serve dentro da mesma versão maior. Para
 > mudar de maior:
 >
-> 1. Backup: `docker compose exec -T db pg_dumpall -U guess > backup.sql` (o `-T` evita que o
->    terminal misture quebras de linha CRLF no arquivo).
-> 2. `docker compose down -v` (apaga o volume antigo).
-> 3. Trocar `POSTGRES_TAG` (ex.: `18-alpine`). **A partir do 18**, a imagem oficial guarda os dados em
+> 1. Backup, com o usuário configurado (o `-T` evita CRLF no arquivo):
+>    `docker compose exec -T db sh -c 'pg_dumpall -U "$POSTGRES_USER"' > backup.sql`
+> 2. **Conferir o backup antes de apagar qualquer coisa:**
+>    `grep -q 'COPY public.game' backup.sql && echo backup ok`. Sem `backup ok`, pare aqui.
+> 3. `docker compose down -v` (apaga o volume antigo).
+> 4. Trocar `POSTGRES_TAG` (ex.: `18-alpine`). **A partir do 18**, a imagem oficial guarda os dados em
 >    `/var/lib/postgresql/<versão>/docker` e não sobe com o volume montado em
 >    `/var/lib/postgresql/data`: no `docker-compose.yml`, troque a montagem para
 >    `pgdata:/var/lib/postgresql`.
-> 4. `docker compose up -d db`
-> 5. Restaurar: `docker compose exec -T db psql -U guess -d guess < backup.sql` (avisos de
->    "already exists" para o usuário e a tabela são esperados: o `01-schema.sql` já os criou).
-> 6. `docker compose up -d`
+> 5. `docker compose up -d db`
+> 6. Restaurar: `docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backup.sql`
+>    (avisos de "already exists" para o usuário e a tabela são esperados: o `01-schema.sql` já os
+>    criou).
+> 7. `docker compose up -d`
 
 ## Como verificar
 
@@ -225,13 +248,18 @@ Resultados dos testes em [`docs/decisoes.md`](docs/decisoes.md).
 ## Limitações conhecidas
 
 - **Banco caindo sozinho:** se o Postgres cair e for religado pelo `restart`, sem passar pelo compose,
-  os backends ficam com a conexão antiga. O `/health` continua 200 (ele não consulta o banco), mas as
-  jogadas retornam 500. Recuperação: `docker compose restart backend`. A correção definitiva
+  os backends ficam com a conexão antiga. O `/health` continua 200 (ele não consulta o banco), e
+  `docker compose ps` mostra tudo `healthy`, mas as jogadas retornam 500. Recuperação: `docker compose restart backend`. A correção definitiva
   (reconectar) é no código do jogo, que está fora do escopo.
+- **Cabeçalho `X-Upstream`:** expõe o IP interno da réplica que atendeu. Ele existe para demonstrar
+  o balanceamento; fora da avaliação, a linha `add_header X-Upstream` sai do `nginx/default.conf`.
 - **Senha no log:** o backend imprime a configuração ao iniciar (`print(app.config)`), senha inclusa.
   Vem do código original.
 - **Servidor de desenvolvimento:** o backend roda com `flask run`. Em produção, o indicado seria um
   servidor WSGI (ex.: `gunicorn`), trocando só o `CMD` do Dockerfile.
+- **Dependências sem versão fixa:** o `requirements.txt` original não fixa as versões do
+  OpenTelemetry, então um build feito meses depois pode instalar versões mais novas. Fixar exigiria
+  alterar arquivo do projeto original, o que o trabalho não permite.
 
 ---
 
