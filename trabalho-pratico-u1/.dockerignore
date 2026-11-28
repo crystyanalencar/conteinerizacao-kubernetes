@@ -1,0 +1,22 @@
+# não é o backend
+frontend
+docs
+README.md
+
+# configuração de git e editor
+.git
+.gitignore
+.gitattributes
+.idea
+
+# testes e dependências de desenvolvimento
+tests
+requirements-dev.txt
+
+# arquivos do próprio Docker
+Dockerfile
+.dockerignore
+
+# não usados pela imagem (o start-backend.sh tem senha fixa)
+requirements-freeze.txt
+start-backend.sh
